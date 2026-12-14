@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Telegram Booking Mini App &amp; Dispatcher Bot</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">TG</div>
+      <div>
+        <h1>Telegram-бот диспетчера и Booking Mini App</h1>
+        <p class="subtitle">Локальное демо · Вымышленные данные · SQLite UNIQUE защита последнего слота</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="kpis">
+        <div class="kpi"><span>Свободно слотов</span><b id="kpi-free">0</b></div>
+        <div class="kpi"><span>Активных броней</span><b id="kpi-bookings">0</b></div>
+        <div class="kpi"><span>Заявок с фото</span><b id="kpi-tickets">0</b></div>
+        <div class="kpi"><span>Напоминаний</span><b id="kpi-reminders">0</b></div>
+      </div>
+      <button type="button" id="btn-reset" class="btn-secondary">Сбросить демо</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="phone-shell">
+      <div class="phone-hdr">
+        <div>
+          <span class="tg-chip">TELEGRAM MINI APP</span>
+          <h2>Запись на визит мастера</h2>
+        </div>
+        <span class="tg-status">UNIQUE slot guard</span>
+      </div>
+
+      <div class="mini-body">
+        <label class="field">
+          <span>Клиент</span>
+          <select id="sel-client"></select>
+        </label>
+        <label class="field">
+          <span>Услуга</span>
+          <select id="sel-service"></select>
+        </label>
+
+        <div class="field">
+          <span>Дата визита</span>
+          <div id="date-tabs" class="date-tabs"></div>
+        </div>
+
+        <div class="field">
+          <span>Выберите свободный слот</span>
+          <div id="slot-grid" class="slot-grid"></div>
+        </div>
+
+        <div id="banner" class="banner hidden"></div>
+
+        <div class="mini-actions">
+          <button type="button" id="btn-book" class="btn-primary">Забронировать слот</button>
+          <button type="button" id="btn-race" class="btn-accent">Тест гонки за слот (2 клиента)</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="board-shell">
+      <nav class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="bookings">Брони и напоминания</button>
+        <button type="button" class="tab" data-tab="tickets">Диспетчерский чат</button>
+        <button type="button" class="tab" data-tab="events">Журнал SQL</button>
+      </nav>
+
+      <div id="panel-bookings" class="panel">
+        <div class="panel-hdr">
+          <h3>Подтверждённые брони (перенос и отмена освобождают слот)</h3>
+          <span class="badge-note">PARTIAL UNIQUE (service_date, slot_time)</span>
+        </div>
+        <div id="bookings-list" class="card-list"></div>
+
+        <div class="panel-hdr mt">
+          <h3>Очередь напоминаний Telegram (за 24 ч и 2 ч)</h3>
+        </div>
+        <div id="reminders-list" class="reminders-list"></div>
+      </div>
+
+      <div id="panel-tickets" class="panel hidden">
+        <div class="panel-hdr">
+          <h3>Рабочий чат диспетчера (заявки с описанием и фото)</h3>
+          <button type="button" id="btn-new-ticket" class="btn-small">+ Новая заявка клиента</button>
+        </div>
+        <div id="tickets-list" class="tickets-list"></div>
+      </div>
+
+      <div id="panel-events" class="panel hidden">
+        <div class="panel-hdr">
+          <h3>Журнал транзакций и конфликтов</h3>
+        </div>
+        <div id="events-list" class="events-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
