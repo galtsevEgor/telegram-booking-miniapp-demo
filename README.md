@@ -4,6 +4,8 @@
 
 **Локальный демонстрационный стенд без внешних зависимостей (`Node.js 22` + `SQLite` partial unique index): запись по слотам с защитой от двойного бронирования, перенос/отмена, очередь напоминаний и диспетчерский чат с фото**
 
+[![CI](https://github.com/galtsevEgor/telegram-booking-miniapp-demo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/galtsevEgor/telegram-booking-miniapp-demo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-194C3F?style=flat-square)](LICENSE)
 ![Node.js 22](https://img.shields.io/badge/Node.js-22%20(node:sqlite)-194C3F?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Telegram Bot & Mini App](https://img.shields.io/badge/Telegram-Bot%20%26%20Mini%20App%20UI-181715?style=flat-square&logo=telegram&logoColor=white)
 ![Partial UNIQUE Index](https://img.shields.io/badge/SQL-Partial%20UNIQUE%20Guard-181715?style=flat-square&logo=sqlite&logoColor=white)

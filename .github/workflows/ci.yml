@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: node --check server.mjs && node --check check.mjs && node --check public/app.js
+      - name: Run E2E checks against local server
+        shell: bash
+        run: |
+          node --experimental-sqlite server.mjs > server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8795/api/state >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$ready" -ne 1 ]; then
+            echo "Server failed to become ready within 20s"
+            cat server.log
+            exit 1
+          fi
+
+          if ! node check.mjs --reset; then
+            echo "E2E check failed; server.log:"
+            cat server.log
+            exit 1
+          fi
