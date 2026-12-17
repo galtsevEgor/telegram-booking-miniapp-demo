@@ -1,12 +1,23 @@
 const $ = id => document.getElementById(id);
 
+let appMode = 'demo';
+let tgInitData = '';
+let tgIdentity = null;
 let appState = null;
 let selectedDate = '';
 let selectedSlot = '';
 let activeTab = 'bookings';
 
-async function api(url, method = 'GET', body = null) {
+function readTelegramInitData() {
+  const fromWebApp = window.Telegram?.WebApp?.initData;
+  return typeof fromWebApp === 'string' ? fromWebApp.trim() : '';
+}
+
+async function api(url, method = 'GET', body = null, { useTelegramAuth = false } = {}) {
   const opts = { method, headers: {} };
+  if (useTelegramAuth && tgInitData) {
+    opts.headers.Authorization = `tma ${tgInitData}`;
+  }
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
@@ -23,15 +34,35 @@ function showBanner(msg, isConflict = false) {
   if (isConflict) b.classList.add('conflict');
 }
 
+function configureUiForTelegramMode() {
+  $('app-subtitle').textContent = 'Telegram Mini App mode · Server-verified initData · Demo/admin routes disabled';
+  $('tg-status-badge').textContent = 'HMAC initData';
+  $('btn-reset').classList.add('hidden');
+  $('btn-race').classList.add('hidden');
+  $('kpi-tickets-wrap').classList.add('hidden');
+  $('field-demo-client').classList.add('hidden');
+  $('field-tg-identity').classList.remove('hidden');
+
+  document.querySelectorAll('.tab').forEach(btn => {
+    if (btn.dataset.tab !== 'bookings') btn.classList.add('hidden');
+  });
+  $('panel-tickets').classList.add('hidden');
+  $('panel-events').classList.add('hidden');
+}
+
 function renderMiniApp(s) {
-  const clientSel = $('sel-client');
-  if (clientSel.options.length === 0) {
-    s.clients.forEach(c => {
-      const opt = document.createElement('option');
-      opt.value = c.handle;
-      opt.textContent = `${c.name} (${c.handle})`;
-      clientSel.appendChild(opt);
-    });
+  if (appMode === 'demo') {
+    const clientSel = $('sel-client');
+    if (clientSel.options.length === 0) {
+      s.clients.forEach(c => {
+        const opt = document.createElement('option');
+        opt.value = c.handle;
+        opt.textContent = `${c.name} (${c.handle})`;
+        clientSel.appendChild(opt);
+      });
+    }
+  } else if (tgIdentity) {
+    $('tg-identity-box').textContent = `${tgIdentity.displayName} (${tgIdentity.telegramHandle}) · id:${tgIdentity.telegramUserId}`;
   }
 
   const srvSel = $('sel-service');
@@ -63,20 +94,28 @@ function renderMiniApp(s) {
     dateTabs.appendChild(btn);
   });
 
-  const busyMap = new Map();
-  s.bookings
-    .filter(b => b.status === 'confirmed' && b.service_date === selectedDate)
-    .forEach(b => busyMap.set(b.slot_time, b));
+  const slotStatusMap = new Map();
+  if (appMode === 'telegram' && s.availability) {
+    (s.availability[selectedDate] || []).forEach(item => {
+      slotStatusMap.set(item.slotTime, item.status);
+    });
+  } else {
+    s.slots.forEach(slot => slotStatusMap.set(slot, 'free'));
+    s.bookings
+      .filter(b => b.status === 'confirmed' && b.service_date === selectedDate)
+      .forEach(b => slotStatusMap.set(b.slot_time, 'busy'));
+  }
 
-  if (!selectedSlot || busyMap.has(selectedSlot)) {
-    const firstFree = s.slots.find(sl => !busyMap.has(sl));
+  if (!selectedSlot || slotStatusMap.get(selectedSlot) !== 'free') {
+    const firstFree = s.slots.find(sl => slotStatusMap.get(sl) === 'free');
     selectedSlot = firstFree || '';
   }
 
   const grid = $('slot-grid');
   grid.replaceChildren();
   s.slots.forEach(slot => {
-    const isBusy = busyMap.has(slot);
+    const status = slotStatusMap.get(slot) || 'free';
+    const isBusy = status !== 'free';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'slot-btn' + (isBusy ? ' busy' : '') + (!isBusy && slot === selectedSlot ? ' selected' : '');
@@ -84,7 +123,7 @@ function renderMiniApp(s) {
     const tEl = document.createElement('b');
     tEl.textContent = slot;
     const sEl = document.createElement('small');
-    sEl.textContent = isBusy ? 'Занят' : 'Свободен';
+    sEl.textContent = status === 'mine' ? 'Моя бронь' : (isBusy ? 'Занят' : 'Свободен');
     btn.append(tEl, sEl);
     if (!isBusy) {
       btn.addEventListener('click', () => {
@@ -100,7 +139,16 @@ function renderBookings(s) {
   const list = $('bookings-list');
   list.replaceChildren();
   const active = s.bookings.filter(b => b.status === 'confirmed');
-  const occupiedOnDates = new Set(active.map(b => `${b.service_date}|${b.slot_time}`));
+  const occupiedOnDates = new Set();
+  if (appMode === 'telegram' && s.availability) {
+    Object.entries(s.availability).forEach(([date, entries]) => {
+      entries.forEach(item => {
+        if (item.status !== 'free') occupiedOnDates.add(`${date}|${item.slotTime}`);
+      });
+    });
+  } else {
+    active.forEach(b => occupiedOnDates.add(`${b.service_date}|${b.slot_time}`));
+  }
 
   active.forEach(b => {
     const card = document.createElement('div');
@@ -125,7 +173,10 @@ function renderBookings(s) {
       btnMove.className = 'act-btn';
       btnMove.textContent = `Перенести на ${nextFreeSlot}`;
       btnMove.addEventListener('click', async () => {
-        const res = await api(`/api/bookings/${b.id}/reschedule`, 'POST', { serviceDate: b.service_date, slotTime: nextFreeSlot });
+        const endpoint = appMode === 'telegram'
+          ? `/api/tg/bookings/${b.id}/reschedule`
+          : `/api/bookings/${b.id}/reschedule`;
+        const res = await api(endpoint, 'POST', { serviceDate: b.service_date, slotTime: nextFreeSlot }, { useTelegramAuth: appMode === 'telegram' });
         showBanner(res.ok ? `Перенесено на ${b.service_date} ${nextFreeSlot} (старый слот ${b.slot_time} свободен)` : res.data.error, !res.ok);
         await refresh();
       });
@@ -137,8 +188,11 @@ function renderBookings(s) {
     btnCancel.className = 'act-btn warn';
     btnCancel.textContent = 'Отменить';
     btnCancel.addEventListener('click', async () => {
-      await api(`/api/bookings/${b.id}/cancel`, 'POST', {});
-      showBanner(`Бронь №${b.id} отменена, слот ${b.slot_time} снова свободен`);
+      const endpoint = appMode === 'telegram'
+        ? `/api/tg/bookings/${b.id}/cancel`
+        : `/api/bookings/${b.id}/cancel`;
+      const res = await api(endpoint, 'POST', {}, { useTelegramAuth: appMode === 'telegram' });
+      showBanner(res.ok ? `Бронь №${b.id} отменена, слот ${b.slot_time} снова свободен` : res.data.error, !res.ok);
       await refresh();
     });
     actions.appendChild(btnCancel);
@@ -255,15 +309,62 @@ function applyState(s) {
   appState = s;
   $('kpi-free').textContent = String(s.stats.freeSlots);
   $('kpi-bookings').textContent = String(s.stats.activeBookings);
-  $('kpi-tickets').textContent = String(s.stats.totalTickets);
+  if (appMode === 'demo') {
+    $('kpi-tickets').textContent = String(s.stats.totalTickets);
+  }
   $('kpi-reminders').textContent = String(s.stats.scheduledReminders);
   renderMiniApp(s);
   renderBookings(s);
-  renderTickets(s);
-  renderEvents(s);
+  if (appMode === 'demo') {
+    renderTickets(s);
+    renderEvents(s);
+  }
+}
+
+async function refreshTelegramMode() {
+  tgInitData = readTelegramInitData();
+  if (!tgInitData) {
+    $('tg-identity-box').textContent = 'Нет Telegram WebApp initData';
+    showBanner('Режим Telegram Mini App: откройте приложение внутри Telegram для передачи подписанного initData. Демо- и админ-маршруты отключены.', true);
+    return;
+  }
+
+  const [meRes, slotsRes, bookingsRes] = await Promise.all([
+    api('/api/tg/me', 'GET', null, { useTelegramAuth: true }),
+    api('/api/tg/slots', 'GET', null, { useTelegramAuth: true }),
+    api('/api/tg/bookings', 'GET', null, { useTelegramAuth: true }),
+  ]);
+
+  if (!meRes.ok || !slotsRes.ok || !bookingsRes.ok) {
+    const errMsg = meRes.data?.error || slotsRes.data?.error || bookingsRes.data?.error || 'Ошибка авторизации Telegram initData';
+    showBanner(errMsg, true);
+    return;
+  }
+
+  tgIdentity = meRes.data.identity;
+  const activeOwn = bookingsRes.data.bookings.filter(b => b.status === 'confirmed').length;
+  const scheduledOwnReminders = bookingsRes.data.reminders.filter(r => r.status === 'scheduled').length;
+
+  applyState({
+    dates: slotsRes.data.dates,
+    slots: slotsRes.data.slots,
+    services: slotsRes.data.services,
+    availability: slotsRes.data.availability,
+    bookings: bookingsRes.data.bookings,
+    reminders: bookingsRes.data.reminders,
+    stats: {
+      freeSlots: slotsRes.data.stats.freeSlots,
+      activeBookings: activeOwn,
+      scheduledReminders: scheduledOwnReminders,
+    },
+  });
 }
 
 async function refresh() {
+  if (appMode === 'telegram') {
+    await refreshTelegramMode();
+    return;
+  }
   const res = await api('/api/state');
   if (res.ok) applyState(res.data);
 }
@@ -283,6 +384,18 @@ $('btn-book').addEventListener('click', async () => {
     showBanner('На эту дату нет свободных слотов', true);
     return;
   }
+
+  if (appMode === 'telegram') {
+    const res = await api('/api/tg/bookings', 'POST', {
+      serviceDate: selectedDate,
+      slotTime: selectedSlot,
+      service: $('sel-service').value,
+    }, { useTelegramAuth: true });
+    showBanner(res.ok ? `Подтверждена бронь №${res.data.booking.id} на ${selectedDate} ${selectedSlot}` : res.data.error, !res.ok);
+    await refresh();
+    return;
+  }
+
   const cOpt = $('sel-client').selectedOptions[0];
   const name = cOpt.textContent.split(' (')[0];
   const res = await api('/api/bookings', 'POST', {
@@ -331,4 +444,18 @@ $('btn-reset').addEventListener('click', async () => {
   if (res.ok) applyState(res.data.state);
 });
 
-refresh();
+async function bootstrap() {
+  try {
+    const cfg = await api('/api/config');
+    if (cfg.ok && cfg.data.mode === 'telegram') {
+      appMode = 'telegram';
+      configureUiForTelegramMode();
+      window.Telegram?.WebApp?.ready?.();
+    }
+  } catch {
+    // Fall back to default local demo mode if /api/config is unreachable
+  }
+  await refresh();
+}
+
+bootstrap();

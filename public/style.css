@@ -75,6 +75,10 @@ body {
   border: 1px solid #C8D5CF; border-radius: 8px; padding: 8px 10px;
   font-size: 13.5px; background: #F9F7ED; color: #162521;
 }
+.identity-box {
+  border: 1px solid #C8D5CF; border-radius: 8px; padding: 8px 10px;
+  font-size: 13px; background: #E7EFE8; color: #194C3F; font-weight: 600;
+}
 .date-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .date-btn {
   border: 1px solid #C8D5CF; background: #F1F6F5; color: #203F48;

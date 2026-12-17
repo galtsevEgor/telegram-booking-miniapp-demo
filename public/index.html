@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Telegram Booking Mini App &amp; Dispatcher Bot</title>
   <link rel="stylesheet" href="/style.css">
+  <!-- telegram-sdk -->
 </head>
 <body>
   <header class="topbar">
@@ -12,14 +13,14 @@
       <div class="brand-badge">TG</div>
       <div>
         <h1>Telegram-бот диспетчера и Booking Mini App</h1>
-        <p class="subtitle">Локальное демо · Вымышленные данные · SQLite UNIQUE защита последнего слота</p>
+        <p id="app-subtitle" class="subtitle">Локальное демо · Вымышленные данные · SQLite UNIQUE защита последнего слота</p>
       </div>
     </div>
     <div class="top-actions">
       <div class="kpis">
         <div class="kpi"><span>Свободно слотов</span><b id="kpi-free">0</b></div>
         <div class="kpi"><span>Активных броней</span><b id="kpi-bookings">0</b></div>
-        <div class="kpi"><span>Заявок с фото</span><b id="kpi-tickets">0</b></div>
+        <div class="kpi" id="kpi-tickets-wrap"><span>Заявок с фото</span><b id="kpi-tickets">0</b></div>
         <div class="kpi"><span>Напоминаний</span><b id="kpi-reminders">0</b></div>
       </div>
       <button type="button" id="btn-reset" class="btn-secondary">Сбросить демо</button>
@@ -33,14 +34,18 @@
           <span class="tg-chip">TELEGRAM MINI APP</span>
           <h2>Запись на визит мастера</h2>
         </div>
-        <span class="tg-status">UNIQUE slot guard</span>
+        <span id="tg-status-badge" class="tg-status">UNIQUE slot guard</span>
       </div>
 
       <div class="mini-body">
-        <label class="field">
+        <label class="field" id="field-demo-client">
           <span>Клиент</span>
           <select id="sel-client"></select>
         </label>
+        <div class="field hidden" id="field-tg-identity">
+          <span>Клиент (Telegram initData)</span>
+          <div id="tg-identity-box" class="identity-box">Ожидание подписи Telegram Mini App…</div>
+        </div>
         <label class="field">
           <span>Услуга</span>
           <select id="sel-service"></select>
