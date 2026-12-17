@@ -30,10 +30,18 @@ const MAX_JSON_BODY_BYTES = 8192;
 
 const TELEGRAM_LIMITATIONS = [
   'Stateless initData verification remains valid until auth_date + TTL; add server sessions or replay nonces for stricter single-use tokens.',
-  'No outbound Telegram Bot API calls or webhook listener; scheduled reminders remain in SQLite for an external worker.',
+  'server.mjs makes no outbound Telegram Bot API calls; optional /start and reminder delivery live in the separate opt-in telegram-bot.mjs worker (disabled by default, at-least-once delivery).',
   'Dispatcher/admin ticket operations and global state are intentionally disabled in telegram mode until operator RBAC is added.',
   'Local HTTP server only; production Telegram Mini Apps require an HTTPS reverse proxy and explicit frame-ancestors policy.',
 ];
+
+function computeReminderDueAt(serviceDate, slotTime, sendBefore) {
+  const visitMs = Date.parse(`${serviceDate}T${slotTime}:00.000Z`);
+  if (!Number.isFinite(visitMs)) return null;
+  const hoursMatch = String(sendBefore || '').match(/(\d+)\s*ч/i);
+  const hoursBefore = hoursMatch ? Number(hoursMatch[1]) : 0;
+  return new Date(visitMs - hoursBefore * 3600000).toISOString();
+}
 
 class HttpError extends Error {
   constructor(status, code, message) {
@@ -204,7 +212,14 @@ export function createDemoServer(options = {}) {
       booking_id INTEGER NOT NULL REFERENCES bookings(id),
       send_before TEXT NOT NULL,
       scheduled_text TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'scheduled'
+      status TEXT NOT NULL DEFAULT 'scheduled',
+      due_at TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT,
+      claimed_at TEXT,
+      sent_at TEXT,
+      telegram_message_id INTEGER,
+      last_error TEXT
     );
     CREATE TABLE IF NOT EXISTS tickets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,12 +242,29 @@ export function createDemoServer(options = {}) {
     );
   `);
 
-  // Safe schema migration for pre-existing demo.sqlite files
+  // Safe schema migration for pre-existing demo.sqlite / telegram.sqlite files
   const bookingColumns = db.prepare('PRAGMA table_info(bookings)').all();
   if (!bookingColumns.some(col => col.name === 'telegram_user_id')) {
     db.exec('ALTER TABLE bookings ADD COLUMN telegram_user_id TEXT;');
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_bookings_owner ON bookings(telegram_user_id, status);');
+
+  const reminderColumns = new Set(db.prepare('PRAGMA table_info(reminders)').all().map(col => col.name));
+  const reminderMigrations = [
+    ['due_at', 'TEXT'],
+    ['attempts', 'INTEGER NOT NULL DEFAULT 0'],
+    ['next_attempt_at', 'TEXT'],
+    ['claimed_at', 'TEXT'],
+    ['sent_at', 'TEXT'],
+    ['telegram_message_id', 'INTEGER'],
+    ['last_error', 'TEXT'],
+  ];
+  for (const [colName, colType] of reminderMigrations) {
+    if (!reminderColumns.has(colName)) {
+      db.exec(`ALTER TABLE reminders ADD COLUMN ${colName} ${colType};`);
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_reminders_delivery ON reminders(status, due_at, next_attempt_at);');
 
   const sql = q => db.prepare(q);
 
@@ -255,10 +287,10 @@ export function createDemoServer(options = {}) {
         VALUES(?,?,?,?,?,?,'confirmed',?)
       `).run(serviceDate, slotTime, service, clientName, handle, telegramUserId, nowIso);
       const bookingId = Number(info.lastInsertRowid);
-      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status) VALUES(?,?,?,?)')
-        .run(bookingId, 'За 24 ч', `Напоминание для ${clientName} (${handle}): ${service} ${serviceDate} в ${slotTime}`, 'scheduled');
-      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status) VALUES(?,?,?,?)')
-        .run(bookingId, 'За 2 ч', `Скоро визит (${slotTime}): ${service} · ${handle}`, 'scheduled');
+      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status, due_at) VALUES(?,?,?,?,?)')
+        .run(bookingId, 'За 24 ч', `Напоминание для ${clientName} (${handle}): ${service} ${serviceDate} в ${slotTime}`, 'scheduled', computeReminderDueAt(serviceDate, slotTime, 'За 24 ч'));
+      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status, due_at) VALUES(?,?,?,?,?)')
+        .run(bookingId, 'За 2 ч', `Скоро визит (${slotTime}): ${service} · ${handle}`, 'scheduled', computeReminderDueAt(serviceDate, slotTime, 'За 2 ч'));
       addEvent('booking', `Бронь №${bookingId} подтверждена: ${serviceDate} ${slotTime} · ${clientName} (${handle})`);
       db.exec('COMMIT');
       return { ok: true, status: 201, booking: sql('SELECT * FROM bookings WHERE id=?').get(bookingId) };
@@ -301,17 +333,17 @@ export function createDemoServer(options = {}) {
         return { ok: false, status: 404, code: 'BOOKING_NOT_FOUND', error: 'Активная бронь не найдена' };
       }
 
-      sql("UPDATE reminders SET status='cancelled' WHERE booking_id=?").run(bookingId);
+      sql("UPDATE reminders SET status='cancelled', claimed_at=NULL, next_attempt_at=NULL WHERE booking_id=? AND status NOT IN ('sent', 'cancelled')").run(bookingId);
       const nowIso = new Date(nowProvider()).toISOString();
       const ins = sql(`
         INSERT INTO bookings(service_date, slot_time, service, client_name, telegram_handle, telegram_user_id, status, created_at)
         VALUES(?,?,?,?,?,?,'confirmed',?)
       `).run(targetDate, targetSlot, old.service, old.client_name, old.telegram_handle, old.telegram_user_id, nowIso);
       const newId = Number(ins.lastInsertRowid);
-      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status) VALUES(?,?,?,?)')
-        .run(newId, 'За 24 ч', `Перенос: ${old.client_name} (${old.telegram_handle}) -> ${targetDate} ${targetSlot}`, 'scheduled');
-      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status) VALUES(?,?,?,?)')
-        .run(newId, 'За 2 ч', `Скоро визит (${targetSlot}): ${old.service} · ${old.telegram_handle}`, 'scheduled');
+      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status, due_at) VALUES(?,?,?,?,?)')
+        .run(newId, 'За 24 ч', `Перенос: ${old.client_name} (${old.telegram_handle}) -> ${targetDate} ${targetSlot}`, 'scheduled', computeReminderDueAt(targetDate, targetSlot, 'За 24 ч'));
+      sql('INSERT INTO reminders(booking_id, send_before, scheduled_text, status, due_at) VALUES(?,?,?,?,?)')
+        .run(newId, 'За 2 ч', `Скоро визит (${targetSlot}): ${old.service} · ${old.telegram_handle}`, 'scheduled', computeReminderDueAt(targetDate, targetSlot, 'За 2 ч'));
       addEvent('reschedule', `Перенос №${bookingId} -> №${newId}: ${old.slot_time} освобождён, занят ${targetDate} ${targetSlot}`);
       db.exec('COMMIT');
       return { ok: true, status: 200, booking: sql('SELECT * FROM bookings WHERE id=?').get(newId) };
@@ -349,7 +381,7 @@ export function createDemoServer(options = {}) {
         return { ok: false, status: 404, code: 'BOOKING_NOT_FOUND', error: 'Активная бронь не найдена' };
       }
 
-      sql("UPDATE reminders SET status='cancelled' WHERE booking_id=?").run(bookingId);
+      sql("UPDATE reminders SET status='cancelled', claimed_at=NULL, next_attempt_at=NULL WHERE booking_id=? AND status NOT IN ('sent', 'cancelled')").run(bookingId);
       addEvent('cancel', `Бронь №${bookingId} отменена: слот ${old.service_date} ${old.slot_time} свободен`);
       db.exec('COMMIT');
       return { ok: true, status: 200 };
@@ -460,7 +492,7 @@ export function createDemoServer(options = {}) {
       .all(telegramUserId)
       .map(projectClientBooking);
     const reminders = sql(`
-      SELECT r.id, r.booking_id, r.send_before, r.scheduled_text, r.status
+      SELECT r.id, r.booking_id, r.send_before, r.scheduled_text, r.status, r.due_at, r.sent_at
       FROM reminders r
       INNER JOIN bookings b ON b.id = r.booking_id
       WHERE b.telegram_user_id = ?

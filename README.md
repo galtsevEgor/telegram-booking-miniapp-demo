@@ -67,9 +67,11 @@
 | --- | --- |
 | `server.mjs` | HTTP-сервер (`127.0.0.1:8795`), SQLite (`node:sqlite`), транзакции, partial unique индекс, режимы `demo` / `telegram` и защита от удалённого экспонирования демо-маршрутов |
 | `telegram-auth.mjs` | Независимый адаптер валидации Telegram Mini App `initData` (HMAC-SHA256 по `WebAppData`, `timingSafeEqual`, проверка `auth_date` TTL / future skew, защита от дубликатов параметров, извлечение безопасной идентичности) |
+| `telegram-bot.mjs` | Отдельный opt-in адаптер Telegram Bot API (выключен по умолчанию): обработка `/start` с inline-кнопкой открытия HTTPS Mini App (`web_app`), однопроцессный long polling и доставка напоминаний только реальным `telegram_user_id` |
 | `public/` | Статический интерфейс Mini App, диспетчерского чата и журнала SQL без внешних зависимостей (в режиме `telegram` скрывает демо/админ-элементы и работает через `/api/tg/*`) |
 | `check.mjs` | Автопроверка 6 сквозных сценариев локального демо (`--reset` сбрасывает базу в чистое демо-состояние после теста) |
 | `test/telegram-boundary.test.mjs` | Регрессионные unit + integration тесты (`node:test`): подпись `initData`, просрочка/подделка, изоляция пользователей, конкурентные гонки и блокировка админ-маршрутов |
+| `test/telegram-bot.test.mjs` | Офлайн-тесты opt-in адаптера Bot API (подставной HTTP-транспорт и временная SQLite): `/start`, фильтрация только реальных `telegram_user_id`, отмена/перенос, `429 retry_after`, рестарт и восстановление lease |
 | `.env.example` | Шаблон необязательных переменных окружения без реальных токенов |
 | `assets/` | Скриншоты работы стенда и схема архитектуры с отчётом 6/6 |
 
@@ -92,13 +94,18 @@
    - При `APP_MODE=telegram` без `TELEGRAM_BOT_TOKEN` сервер отказывается стартовать (fail-closed), а база не наполняется фейковыми демо-бронями.
    - Все локальные демо- и диспетчерские маршруты (`/api/state`, `/api/reset`, `/api/race-demo`, `/api/bookings*`, `/api/tickets*`) возвращают `HTTP 403` (`DEMO_ROUTE_DISABLED`).
 
+4. **Отдельный opt-in адаптер Telegram Bot API (`telegram-bot.mjs`):**
+   - Транспорт **выключен по умолчанию** (`TELEGRAM_BOT_ENABLED=0`); без явного флага `TELEGRAM_BOT_ENABLED=1`, `APP_MODE=telegram`, `TELEGRAM_BOT_TOKEN` и валидного HTTPS `TELEGRAM_MINIAPP_URL` воркер не выполняет сетевых вызовов (fail-closed) и отказывается запускаться в режиме `demo`.
+   - **`/start` + HTTPS Mini App кнопка:** отвечает только на личные сообщения реальных пользователей (`chat.type === 'private'`, `is_bot !== true`, `chat.id === from.id`) клавиатурой `inline_keyboard` с кнопкой `web_app: { url: TELEGRAM_MINIAPP_URL }`; сохраняет `last_update_id` и `bot_processed_updates` в SQLite для идемпотентности после рестарта.
+   - **Доставка напоминаний только реальным пользователям:** выбирает исключительно подтверждённые (`confirmed`) брони с валидным числовым `telegram_user_id` (`demo`-брони с `NULL` и нечисловые значения никогда не отправляются). Учитывает отмену и перенос (в том числе гонку отмены во время отправки), просрочку прошедших визитов (`expired`), `HTTP 429` (`retry_after` с сохранённым глобальным cooldown в `bot_state`), exponential backoff при `5xx`/сетевых сбоях, постоянный `failed` при `400`/`403` и восстановление зависших `sending`-lease после рестарта. Токен бота маскируется в ошибках и не попадает в БД/логи.
+
 ### Явные ограничения адаптера
 
-- **Нет исходящих вызовов к Telegram Bot API и webhook:** сервер не отправляет реальные сообщения (`sendMessage`) и не доставляет напоминания — запланированные записи в `reminders` предназначены для отдельного фонового воркера.
+- **Доставка `at-least-once`, а не `exactly-once`:** у Telegram Bot API `sendMessage` нет ключа идемпотентности. Если процесс упадёт *после* того как Telegram принял сообщение, но *до* фиксации `status='sent'` (или `bot_processed_updates`) в SQLite, после истечения lease (`TELEGRAM_REMINDER_LEASE_MS`) возможна повторная доставка.
+- **Однопроцессный long polling и SQLite:** `server.mjs` сам не делает исходящих запросов к Telegram; `telegram-bot.mjs` рассчитан на один процесс поверх общей `telegram.sqlite` (WAL). Для горизонтального масштабирования потребуются webhook/очередь и PostgreSQL.
 - **Stateless TTL-окно `initData`:** перехваченный `initData` остаётся валидным до `auth_date + TELEGRAM_INIT_DATA_MAX_AGE_SEC`. Для одноразовой защиты от повторного воспроизведения в проде поверх валидации выдают короткоживущую серверную сессию.
 - **Диспетчерский / админ-контур в `telegram`-режиме отключён:** маршруты заявок и общего состояния намеренно недоступны, пока не добавлена отдельная авторизация операторов (RBAC / allowlist).
-- **Транспорт и embedding:** `server.mjs` слушает локальный HTTP; реальный Telegram Mini App требует HTTPS (reverse proxy, например Nginx/Caddy), явной настройки `TELEGRAM_FRAME_ANCESTORS` (по умолчанию `'none'`).
-- **Масштабирование SQLite:** `BEGIN IMMEDIATE` + partial `UNIQUE` индекс гарантируют ACID-уникальность на одном узле; для нескольких инстансов потребуется PostgreSQL.
+- **Транспорт и embedding:** `server.mjs` слушает локальный HTTP; реальный Telegram Mini App и кнопка `web_app` требуют HTTPS (reverse proxy, например Nginx/Caddy) и явной настройки `TELEGRAM_FRAME_ANCESTORS` (по умолчанию `'none'`).
 
 ---
 
@@ -117,14 +124,15 @@ node --experimental-sqlite server.mjs
 # 2. E2E-проверка локального демо (6 сценариев)
 node check.mjs --reset
 
-# 3. Регрессионные тесты auth, expiry, tamper, cross-user isolation и concurrency (офлайн, без реального Telegram)
-node --experimental-sqlite --test test/telegram-boundary.test.mjs
+# 3. Регрессионные тесты auth, isolation и opt-in Bot API адаптера (офлайн, без реального Telegram)
+node --experimental-sqlite --test test/telegram-boundary.test.mjs test/telegram-bot.test.mjs
 ```
 
-Опциональный запуск в режиме Telegram Mini App (пример с локальным reverse proxy; реальный токен задаётся только через переменные окружения и никогда не коммитится):
+Опциональный запуск в режиме Telegram Mini App и отдельного opt-in Bot API воркера (пример с локальным reverse proxy; реальный токен задаётся только через переменные окружения и никогда не коммитится):
 
 ```sh
 APP_MODE=telegram TELEGRAM_BOT_TOKEN="<your-bot-token>" TELEGRAM_INIT_DATA_MAX_AGE_SEC=300 node --experimental-sqlite server.mjs
+APP_MODE=telegram TELEGRAM_BOT_ENABLED=1 TELEGRAM_BOT_TOKEN="<your-bot-token>" TELEGRAM_MINIAPP_URL="https://booking.example.com" node --experimental-sqlite telegram-bot.mjs
 ```
 
 Автопроверки покрывают: пустой сброс, обычную бронь с двумя напоминаниями, параллельную гонку двух клиентов (`Promise.all` -> `[201, 409]`), атомарный перенос слота (включая `409` на занятый), отмену с освобождением слота, цикл диспетчерской заявки, а также криптографическую проверку `initData`, защиту от подмены/просрочки/дублирования параметров, межучетную изоляцию и блокировку демо/админ-маршрутов.

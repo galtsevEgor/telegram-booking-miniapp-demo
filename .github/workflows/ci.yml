@@ -18,9 +18,9 @@ jobs:
         with:
           node-version: '22'
       - name: Syntax check
-        run: node --check server.mjs && node --check telegram-auth.mjs && node --check check.mjs && node --check public/app.js && node --check test/telegram-boundary.test.mjs
-      - name: Run Telegram auth & isolation regression tests
-        run: node --experimental-sqlite --test test/telegram-boundary.test.mjs
+        run: node --check server.mjs && node --check telegram-auth.mjs && node --check telegram-bot.mjs && node --check check.mjs && node --check public/app.js && node --check test/telegram-boundary.test.mjs && node --check test/telegram-bot.test.mjs
+      - name: Run Telegram auth, isolation & Bot API adapter tests
+        run: node --experimental-sqlite --test test/telegram-boundary.test.mjs test/telegram-bot.test.mjs
       - name: Run E2E checks against local demo server
         shell: bash
         run: |
